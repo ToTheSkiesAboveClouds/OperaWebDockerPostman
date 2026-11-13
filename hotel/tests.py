@@ -162,3 +162,48 @@ class HotelApiTests(APITestCase):
 
     def test_health(self):
         self.assertEqual(self.client.get("/health/").json()["status"], "ok")
+
+    # ---- Связанные данные ----
+    def test_guest_and_room_reservations_endpoints(self):
+        rid = self.reserve("2026-12-10", "2026-12-12").json()["id"]
+        other = Guest.objects.create(first_name="Ivan", last_name="Petrov", email="ivan@example.com")
+        self.reserve("2026-12-20", "2026-12-22", guest=other)
+
+        r = self.client.get(f"/api/guests/{self.guest.id}/reservations/")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([x["id"] for x in r.json()["results"]], [rid])
+        self.assertEqual(self.client.get(f"/api/guests/{self.guest.id}/reservations/?status=cancelled").json()["count"], 0)
+
+        r = self.client.get(f"/api/rooms/{self.room.id}/reservations/")
+        self.assertEqual(r.json()["count"], 2)
+
+        self.assertEqual(self.client.get("/api/guests/9999/reservations/").status_code, 404)
+        self.assertEqual(self.client.get("/api/rooms/9999/reservations/").status_code, 404)
+
+    def test_reservation_charges_endpoint(self):
+        rid = self.reserve("2026-12-10", "2026-12-12").json()["id"]
+        r = self.client.post(f"/api/reservations/{rid}/charges/", {"kind": "charge", "description": "Spa", "amount": "5000.00"}, format="json")
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(r.json()["reservation"], rid)
+        # reservation в теле игнорируется, берётся из URL
+        r = self.client.post(f"/api/reservations/{rid}/charges/", {"reservation": 9999, "description": "Tea", "amount": "300.00"}, format="json")
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(r.json()["reservation"], rid)
+
+        r = self.client.get(f"/api/reservations/{rid}/charges/")
+        self.assertEqual(r.json()["count"], 2)
+        self.assertEqual(self.client.get(f"/api/reservations/{rid}/charges/?kind=payment").json()["count"], 0)
+
+        bad = self.client.post(f"/api/reservations/{rid}/charges/", {"description": "Zero", "amount": "0"}, format="json")
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(self.client.get("/api/reservations/9999/charges/").status_code, 404)
+
+    def test_cannot_post_or_delete_charges_on_closed_folio(self):
+        rid = self.reserve("2026-12-10", "2026-12-12").json()["id"]
+        charge_id = self.client.post(f"/api/reservations/{rid}/charges/", {"description": "Spa", "amount": "5000.00"}, format="json").json()["id"]
+        self.client.post(f"/api/reservations/{rid}/cancel/")
+        r = self.client.post(f"/api/reservations/{rid}/charges/", {"description": "Late", "amount": "10.00"}, format="json")
+        self.assertEqual(r.status_code, 400)
+        r = self.client.delete(f"/api/charges/{charge_id}/")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.client.get(f"/api/charges/{charge_id}/").status_code, 200)

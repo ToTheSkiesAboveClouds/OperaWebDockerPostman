@@ -38,7 +38,17 @@ class ProtectedDeleteMixin:
             )
 
 
-class GuestViewSet(ProtectedDeleteMixin, viewsets.ModelViewSet):
+class PaginatedActionMixin:
+    """Постраничный ответ для дополнительных эндпоинтов (/guests/{id}/reservations/ и т.п.)."""
+
+    def paginated(self, queryset, serializer_class):
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            return self.get_paginated_response(serializer_class(page, many=True).data)
+        return Response(serializer_class(queryset, many=True).data)
+
+
+class GuestViewSet(PaginatedActionMixin, ProtectedDeleteMixin, viewsets.ModelViewSet):
     queryset = Guest.objects.all()
     serializer_class = GuestSerializer
 
@@ -49,8 +59,17 @@ class GuestViewSet(ProtectedDeleteMixin, viewsets.ModelViewSet):
             qs = qs.filter(last_name__icontains=last_name)
         return qs
 
+    @action(detail=True, methods=["get"])
+    def reservations(self, request, pk=None):
+        """Все бронирования гостя (фильтр ?status=)."""
+        guest = self.get_object()
+        qs = guest.reservations.select_related("guest", "room")
+        if request.query_params.get("status"):
+            qs = qs.filter(status=request.query_params["status"])
+        return self.paginated(qs, ReservationSerializer)
 
-class RoomViewSet(ProtectedDeleteMixin, viewsets.ModelViewSet):
+
+class RoomViewSet(PaginatedActionMixin, ProtectedDeleteMixin, viewsets.ModelViewSet):
     queryset = Room.objects.all()
     serializer_class = RoomSerializer
 
@@ -63,8 +82,17 @@ class RoomViewSet(ProtectedDeleteMixin, viewsets.ModelViewSet):
             qs = qs.filter(room_type=p["room_type"])
         return qs
 
+    @action(detail=True, methods=["get"])
+    def reservations(self, request, pk=None):
+        """Все бронирования номера (фильтр ?status=)."""
+        room = self.get_object()
+        qs = room.reservations.select_related("guest", "room")
+        if request.query_params.get("status"):
+            qs = qs.filter(status=request.query_params["status"])
+        return self.paginated(qs, ReservationSerializer)
 
-class ReservationViewSet(viewsets.ModelViewSet):
+
+class ReservationViewSet(PaginatedActionMixin, viewsets.ModelViewSet):
     queryset = Reservation.objects.select_related("guest", "room").all()
     serializer_class = ReservationSerializer
 
@@ -127,6 +155,22 @@ class ReservationViewSet(viewsets.ModelViewSet):
         reservation.save(update_fields=["status"])
         return Response(self.get_serializer(reservation).data)
 
+    @action(detail=True, methods=["get", "post"])
+    def charges(self, request, pk=None):
+        """GET: строки счёта этого бронирования. POST: добавить строку (бронирование берётся из URL)."""
+        reservation = self.get_object()
+        if request.method == "POST":
+            data = request.data.copy()
+            data["reservation"] = reservation.pk
+            serializer = ChargeSerializer(data=data)
+            serializer.is_valid(raise_exception=True)
+            serializer.save()
+            return Response(serializer.data, status=status.HTTP_201_CREATED)
+        qs = reservation.charges.all()
+        if request.query_params.get("kind"):
+            qs = qs.filter(kind=request.query_params["kind"])
+        return self.paginated(qs, ChargeSerializer)
+
     @action(detail=True, methods=["get"])
     def folio(self, request, pk=None):
         """Счёт гостя: все строки, суммы начислений и оплат, баланс."""
@@ -150,6 +194,16 @@ class ReservationViewSet(viewsets.ModelViewSet):
 class ChargeViewSet(viewsets.ModelViewSet):
     queryset = Charge.objects.select_related("reservation").all()
     serializer_class = ChargeSerializer
+
+    def destroy(self, request, *args, **kwargs):
+        # Строки закрытого счёта (выезд или отмена) удалять нельзя, иначе баланс можно подделать
+        charge = self.get_object()
+        if charge.reservation.status in (Reservation.CANCELLED, Reservation.CHECKED_OUT):
+            return Response(
+                {"detail": f"Folio is closed: reservation is '{charge.reservation.status}'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
 
     def get_queryset(self):
         qs = super().get_queryset()

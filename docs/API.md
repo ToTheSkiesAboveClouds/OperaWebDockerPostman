@@ -30,12 +30,14 @@
 | | `PUT /api/guests/{id}/` | полное обновление |
 | | `PATCH /api/guests/{id}/` | частичное обновление |
 | | `DELETE /api/guests/{id}/` | удалить (409, если есть бронирования) |
+| | `GET /api/guests/{id}/reservations/` | бронирования гостя (фильтр `?status=`) |
 | Rooms | `GET /api/rooms/` | список номеров (фильтры `?status=`, `?room_type=`) |
 | | `POST /api/rooms/` | создать номер |
 | | `GET /api/rooms/{id}/` | номер по ID |
 | | `PUT /api/rooms/{id}/` | полное обновление |
 | | `PATCH /api/rooms/{id}/` | частичное обновление (например, статус уборки) |
 | | `DELETE /api/rooms/{id}/` | удалить (409, если есть бронирования) |
+| | `GET /api/rooms/{id}/reservations/` | бронирования номера (фильтр `?status=`) |
 | Reservations | `GET /api/reservations/` | список (фильтры `?status=`, `?guest=`, `?room=`) |
 | | `POST /api/reservations/` | создать бронирование |
 | | `GET /api/reservations/{id}/` | бронирование по ID |
@@ -46,12 +48,14 @@
 | | `POST /api/reservations/{id}/check-out/` | выезд |
 | | `POST /api/reservations/{id}/cancel/` | отмена |
 | | `GET /api/reservations/{id}/folio/` | счёт гостя |
+| | `GET /api/reservations/{id}/charges/` | строки счёта бронирования (фильтр `?kind=`) |
+| | `POST /api/reservations/{id}/charges/` | добавить строку счёта к этому бронированию |
 | Charges | `GET /api/charges/` | список строк счёта (фильтры `?reservation=`, `?kind=`) |
 | | `POST /api/charges/` | добавить начисление или оплату |
 | | `GET /api/charges/{id}/` | строка по ID |
 | | `PUT /api/charges/{id}/` | полное обновление |
 | | `PATCH /api/charges/{id}/` | частичное обновление |
-| | `DELETE /api/charges/{id}/` | удалить строку |
+| | `DELETE /api/charges/{id}/` | удалить строку (400, если счёт закрыт) |
 
 ---
 
@@ -196,7 +200,7 @@
 ## Charges
 
 Строка счёта гостя. Поля: `reservation` (ID), `kind` (`charge` начисление или `payment` оплата; по умолчанию `charge`), `description`, `amount` (больше 0). `posted_at` задаётся автоматически.
-Нельзя добавлять и менять строки, если бронирование `cancelled` или `checked_out` (счёт закрыт): `400`.
+Нельзя добавлять, менять и удалять строки, если бронирование `cancelled` или `checked_out` (счёт закрыт): `400 {"detail": "Folio is closed: ..."}`.
 
 `POST /api/charges/`
 
@@ -218,6 +222,42 @@
 ```
 
 Оплата: тот же запрос с `"kind": "payment"`.
+
+## Связанные данные (вложенные эндпоинты)
+
+Все списки постраничные, как и остальные (`count`, `next`, `previous`, `results`). Неизвестный ID: `404`.
+
+### `GET /api/guests/{id}/reservations/`
+
+Все бронирования одного гостя. Необязательный параметр `?status=` (`booked`, `checked_in`, `checked_out`, `cancelled`).
+→ `200`, элементы в том же формате, что у `GET /api/reservations/`.
+
+```json
+{"count": 1, "next": null, "previous": null, "results": [
+  {"id": 1, "guest": 1, "guest_name": "Aida Nur", "room": 3, "room_number": "103",
+   "check_in": "2026-12-10", "check_out": "2026-12-12", "nights": 2, "adults": 1,
+   "status": "booked", "created_at": "2026-11-13T16:50:00+05:00"}
+]}
+```
+
+### `GET /api/rooms/{id}/reservations/`
+
+Все бронирования одного номера, формат и параметр `?status=` как выше.
+
+### `GET /api/reservations/{id}/charges/`
+
+Строки счёта этого бронирования (начисления и оплаты). Необязательный параметр `?kind=charge` или `?kind=payment`. → `200`.
+
+### `POST /api/reservations/{id}/charges/`
+
+Добавляет строку счёта к бронированию из URL. Поле `reservation` в теле не нужно (если передано, игнорируется).
+
+```json
+{"kind": "charge", "description": "Spa", "amount": "5000.00"}
+```
+
+→ `201` созданная строка (формат как у `POST /api/charges/`).
+Ошибки `400`: `amount` не больше 0, пустое `description`, счёт закрыт (бронирование `cancelled` или `checked_out`).
 
 ## Типичный сценарий
 
