@@ -1,7 +1,7 @@
 # Hotel PMS: документация API
 
 Базовый URL: `http://localhost:8000` (порт задаётся переменной `APP_PORT`).
-Формат: JSON. Авторизации нет (учебный проект).
+Формат: JSON. Авторизация: JWT (заголовок `Authorization: Bearer <access>`), см. раздел «Аутентификация». Через frontend тот же API доступен по `http://localhost:3000/api/` (nginx проксирует запросы на backend).
 Все списки пагинируются: ответ имеет вид `{"count": N, "next": ..., "previous": ..., "results": [...]}`, размер страницы 50, номер страницы в параметре `?page=`.
 Деньги везде передаются **строкой** с двумя знаками: `"32000.00"`.
 
@@ -13,17 +13,83 @@
 | 201 | объект создан |
 | 204 | объект удалён (тела нет) |
 | 400 | ошибка валидации или недопустимое действие |
+| 401 | нет токена, он недействителен или истёк |
 | 404 | объект не найден |
 | 409 | удаление невозможно: есть связанные бронирования |
 
 Ошибка валидации полей: `{"email": ["This field is required."]}`.
 Бизнес-ошибка: `{"detail": "..."}` или `{"detail": ["..."]}`.
 
+## Права доступа
+
+По умолчанию любой эндпоинт требует токен (`IsAuthenticated`). Публичными сделаны только чтение каталога номеров и удобств, регистрация, вход и обновление токена.
+
+| Эндпоинт | GET | POST / PUT / PATCH / DELETE |
+|---|---|---|
+| `/health/` | публично | - |
+| `/api/rooms/`, `/api/rooms/{id}/` | **публично** | нужен токен |
+| `/api/amenities/`, `/api/amenities/{id}/`, `/api/amenities/{id}/rooms/` | **публично** | нужен токен |
+| `/api/guests/`, `/api/passports/`, `/api/reservations/`, `/api/charges/` и вложенные | нужен токен | нужен токен |
+| `/api/rooms/{id}/reservations/` | нужен токен | - |
+| `/api/auth/signup/`, `/api/auth/login/`, `/api/auth/refresh/` | - | публично (POST) |
+| `/api/auth/me/`, `/api/auth/change-password/` | нужен токен | нужен токен |
+| `/api/dashboard/` | нужен токен | - |
+
+## Аутентификация (JWT)
+
+Используется библиотека `djangorestframework-simplejwt`. Access-токен живёт 30 минут (`JWT_ACCESS_MINUTES`), refresh-токен 1 день (`JWT_REFRESH_DAYS`).
+
+### `POST /api/auth/signup/` → `201`
+
+```json
+{"username": "student1", "email": "s@example.com", "password": "Passw0rd!2026", "position": "Receptionist"}
+```
+
+Ответ: `{"user": {...}, "access": "...", "refresh": "..."}`. Ошибки `400`: имя занято (без учёта регистра), короче 3 символов, слабый пароль (минимум 8 символов, не только цифры, не слишком простой).
+
+### `POST /api/auth/login/` → `200`
+
+```json
+{"username": "student1", "password": "Passw0rd!2026"}
+```
+
+Ответ: `{"access": "...", "refresh": "..."}`. Неверные данные: `401`.
+
+### `POST /api/auth/refresh/` → `200`
+
+Тело `{"refresh": "..."}`, ответ `{"access": "..."}`. Просроченный или неверный refresh: `401`.
+
+### `GET /api/auth/me/` → `200`
+
+Текущий пользователь: `{"id", "username", "email", "date_joined", "position", "phone"}`.
+
+### `PATCH /api/auth/me/` → `200`
+
+Обновление профиля, например `{"username": "newname"}`. Имя должно быть уникальным и не короче 3 символов, иначе `400`.
+
+### `POST /api/auth/change-password/` → `200`
+
+```json
+{"old_password": "Passw0rd!2026", "new_password": "NewPassw0rd!2027"}
+```
+
+Старый пароль неверный, новый совпадает со старым или слабый: `400` с ключом `old_password` или `new_password`.
+
+Демо-пользователи из стартовых данных (`aigerim`, `daniyar`, `madina`, `nurlan`, `saltanat`, `timur`, `zarina`, `arman`, `dinara`, `yerlan`) имеют пароль `Demo12345!`. Это только для учебной демонстрации.
+
 ## Обзор эндпоинтов
 
 | Ресурс | Метод и URL | Описание |
 |---|---|---|
 | Health | `GET /health/` | бэкенд жив, БД отвечает |
+| Dashboard | `GET /api/dashboard/` | сводка на сегодня (токен) |
+| Auth | `POST /api/auth/signup/`, `login/`, `refresh/` | регистрация, вход, обновление токена |
+| | `GET`, `PATCH /api/auth/me/` | текущий пользователь, смена username |
+| | `POST /api/auth/change-password/` | смена пароля |
+| Amenities | `GET /api/amenities/` | список удобств (публично) |
+| | `POST`, `PUT`, `PATCH`, `DELETE /api/amenities/{id}/` | управление удобствами (токен) |
+| | `GET /api/amenities/{id}/rooms/` | номера с этим удобством (публично) |
+| Passports | `GET`, `POST /api/passports/`, `GET`, `PUT`, `PATCH`, `DELETE /api/passports/{id}/` | документ гостя, связь 1-1 с Guest (токен) |
 | Guests | `GET /api/guests/` | список гостей (фильтр `?last_name=`) |
 | | `POST /api/guests/` | создать гостя |
 | | `GET /api/guests/{id}/` | гость по ID |
@@ -222,6 +288,28 @@
 ```
 
 Оплата: тот же запрос с `"kind": "payment"`.
+
+## Dashboard и поиск броней
+
+`GET /api/dashboard/` (нужен токен) → сводка на сегодня для главной страницы:
+`{"date": "2026-11-27", "arrivals": {"planned": 1, "done": 1}, "departures": {"planned": 0, "done": 0}, "in_house": 3, "occupancy_percent": 25}`.
+
+`GET /api/reservations/?search=ivan 101&status=booked&page=2`: поиск по имени гостя или номеру комнаты (каждое слово должно встретиться), фильтр по статусу, пагинация по 50. Фронтенд вызывает его только по кнопке «Найти».
+
+## Amenities и связь «номер - удобство» (многие ко многим)
+
+`GET /api/amenities/` → `{"id", "name", "description", "rooms_count"}`. В номере поле `amenities` содержит список удобств, а записываются они через `amenity_ids`:
+
+```json
+PATCH /api/rooms/3/
+{"amenity_ids": [1, 2, 5]}
+```
+
+Пустой список `[]` снимает все удобства.
+
+## Passports (связь «гость - документ», один к одному)
+
+`POST /api/passports/`: `{"guest": 1, "number": "n1234567", "country": "KZ", "issued_on": "2022-01-10", "expires_on": "2032-01-10"}`. Номер приводится к верхнему регистру. У гостя не может быть двух документов (`400`), `expires_on` должен быть позже `issued_on`. В `GET /api/guests/{id}/` документ приходит вложенным полем `passport` (или `null`).
 
 ## Связанные данные (вложенные эндпоинты)
 

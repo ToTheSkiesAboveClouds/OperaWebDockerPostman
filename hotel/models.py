@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Q, Sum
@@ -24,6 +25,47 @@ class Guest(models.Model):
         return self.full_name
 
 
+class Amenity(models.Model):
+    """Удобство номера (Wi-Fi, балкон, сейф...). Связь с Room: многие ко многим."""
+
+    name = models.CharField(max_length=80, unique=True)
+    description = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name_plural = "amenities"
+
+    def __str__(self):
+        return self.name
+
+
+class Passport(models.Model):
+    """Документ гостя. Связь с Guest: один к одному (у гостя один документ, у документа один гость)."""
+
+    guest = models.OneToOneField(Guest, on_delete=models.CASCADE, related_name="passport")
+    number = models.CharField(max_length=30, unique=True)
+    country = models.CharField(max_length=60)
+    issued_on = models.DateField(null=True, blank=True)
+    expires_on = models.DateField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["guest__last_name", "guest__first_name"]
+
+    def __str__(self):
+        return f"{self.number} ({self.guest})"
+
+
+class StaffProfile(models.Model):
+    """Профиль сотрудника. Связь с пользователем Django: один к одному."""
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="profile")
+    position = models.CharField(max_length=80, blank=True)
+    phone = models.CharField(max_length=30, blank=True)
+
+    def __str__(self):
+        return f"{self.user.username} ({self.position or 'staff'})"
+
+
 class Room(models.Model):
     SINGLE, DOUBLE, TWIN, SUITE = "single", "double", "twin", "suite"
     ROOM_TYPES = [(SINGLE, "Single"), (DOUBLE, "Double"), (TWIN, "Twin"), (SUITE, "Suite")]
@@ -38,6 +80,7 @@ class Room(models.Model):
     capacity = models.PositiveIntegerField(default=2)
     rate_per_night = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(Decimal("0.01"))])
     status = models.CharField(max_length=15, choices=STATUSES, default=CLEAN)
+    amenities = models.ManyToManyField(Amenity, related_name="rooms", blank=True)
 
     class Meta:
         ordering = ["number"]

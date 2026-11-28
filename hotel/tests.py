@@ -1,12 +1,18 @@
 from decimal import Decimal
 
+from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase
 
-from .models import Guest, Room
+from .models import Amenity, Guest, Passport, Reservation, Room, StaffProfile
+
+User = get_user_model()
 
 
 class HotelApiTests(APITestCase):
     def setUp(self):
+        # Все изменяющие запросы требуют JWT: в этих тестах вход выполнен
+        self.user = User.objects.create_user(username="tester", password="Secret123")
+        self.client.force_authenticate(self.user)
         self.guest = Guest.objects.create(first_name="Aida", last_name="Nur", email="aida@example.com")
         self.room = Room.objects.create(number="T1", floor=1, room_type="double", capacity=2, rate_per_night="30000.00")
 
@@ -29,7 +35,7 @@ class HotelApiTests(APITestCase):
         self.assertEqual(r.status_code, 201)
         gid = r.json()["id"]
         self.assertEqual(self.client.get(f"/api/guests/{gid}/").status_code, 200)
-        self.assertEqual(self.client.get("/api/guests/").json()["count"], 2)
+        self.assertEqual(self.client.get("/api/guests/").json()["count"], Guest.objects.count())
         r = self.client.put(
             f"/api/guests/{gid}/",
             {"first_name": "Ivan", "last_name": "Sidorov", "email": "ivan@example.com"},
@@ -207,3 +213,219 @@ class HotelApiTests(APITestCase):
         r = self.client.delete(f"/api/charges/{charge_id}/")
         self.assertEqual(r.status_code, 400)
         self.assertEqual(self.client.get(f"/api/charges/{charge_id}/").status_code, 200)
+
+
+def jwt_login(client, username, password):
+    r = client.post("/api/auth/login/", {"username": username, "password": password}, format="json")
+    return r
+
+
+class AuthTests(APITestCase):
+    """Регистрация, вход, JWT, профиль и защита эндпоинтов."""
+
+    def test_signup_returns_tokens_and_creates_profile(self):
+        r = self.client.post(
+            "/api/auth/signup/",
+            {"username": "newuser", "password": "StrongPass1", "email": "n@example.com", "position": "Receptionist"},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 201)
+        body = r.json()
+        self.assertIn("access", body)
+        self.assertIn("refresh", body)
+        self.assertEqual(body["user"]["username"], "newuser")
+        self.assertEqual(body["user"]["position"], "Receptionist")
+        self.assertTrue(StaffProfile.objects.filter(user__username="newuser").exists())
+        self.assertNotIn("password", str(body))
+
+    def test_signup_validation(self):
+        User.objects.create_user(username="taken", password="StrongPass1")
+        r = self.client.post("/api/auth/signup/", {"username": "taken", "password": "StrongPass1"}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("username", r.json())
+        r = self.client.post("/api/auth/signup/", {"username": "short", "password": "123"}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("password", r.json())
+        r = self.client.post("/api/auth/signup/", {"password": "StrongPass1"}, format="json")
+        self.assertEqual(r.status_code, 400)
+
+    def test_login_and_wrong_password(self):
+        User.objects.create_user(username="ann", password="StrongPass1")
+        ok = jwt_login(self.client, "ann", "StrongPass1")
+        self.assertEqual(ok.status_code, 200)
+        self.assertIn("access", ok.json())
+        self.assertIn("refresh", ok.json())
+        bad = jwt_login(self.client, "ann", "wrong")
+        self.assertEqual(bad.status_code, 401)
+
+    def test_protected_endpoints_need_token(self):
+        for method, url in [
+            ("get", "/api/auth/me/"),
+            ("get", "/api/reservations/"),
+            ("get", "/api/guests/"),
+            ("get", "/api/charges/"),
+            ("get", "/api/passports/"),
+            ("post", "/api/guests/"),
+            ("post", "/api/rooms/"),
+            ("put", "/api/rooms/1/"),
+            ("patch", "/api/rooms/1/"),
+            ("delete", "/api/rooms/1/"),
+            ("post", "/api/amenities/"),
+            ("delete", "/api/amenities/1/"),
+        ]:
+            r = getattr(self.client, method)(url, {}, format="json") if method != "get" and method != "delete" else getattr(self.client, method)(url)
+            self.assertEqual(r.status_code, 401, (method, url))
+
+    def test_public_get_endpoints(self):
+        self.assertEqual(self.client.get("/health/").status_code, 200)
+        self.assertEqual(self.client.get("/api/rooms/").status_code, 200)
+        self.assertEqual(self.client.get("/api/amenities/").status_code, 200)
+        room = Room.objects.first()
+        self.assertEqual(self.client.get(f"/api/rooms/{room.pk}/").status_code, 200)
+        amenity = Amenity.objects.first()
+        self.assertEqual(self.client.get(f"/api/amenities/{amenity.pk}/rooms/").status_code, 200)
+        # бронирования номера содержат данные гостей: публично недоступны
+        self.assertEqual(self.client.get(f"/api/rooms/{room.pk}/reservations/").status_code, 401)
+
+    def test_token_gives_access_and_garbage_token_is_rejected(self):
+        User.objects.create_user(username="ann", password="StrongPass1")
+        access = jwt_login(self.client, "ann", "StrongPass1").json()["access"]
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
+        self.assertEqual(self.client.get("/api/reservations/").status_code, 200)
+        self.client.credentials(HTTP_AUTHORIZATION="Bearer not.a.token")
+        self.assertEqual(self.client.get("/api/reservations/").status_code, 401)
+
+    def test_refresh_returns_new_access(self):
+        User.objects.create_user(username="ann", password="StrongPass1")
+        refresh = jwt_login(self.client, "ann", "StrongPass1").json()["refresh"]
+        r = self.client.post("/api/auth/refresh/", {"refresh": refresh}, format="json")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("access", r.json())
+        self.assertEqual(self.client.post("/api/auth/refresh/", {"refresh": "bad"}, format="json").status_code, 401)
+
+    def test_me_and_update_username(self):
+        user = User.objects.create_user(username="ann", password="StrongPass1", email="ann@example.com")
+        User.objects.create_user(username="bob", password="StrongPass1")
+        self.client.force_authenticate(user)
+        me = self.client.get("/api/auth/me/").json()
+        self.assertEqual(me["username"], "ann")
+        self.assertEqual(me["email"], "ann@example.com")
+        self.assertNotIn("password", me)
+
+        r = self.client.patch("/api/auth/me/", {"username": "ann2", "position": "Manager"}, format="json")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["username"], "ann2")
+        self.assertEqual(r.json()["position"], "Manager")
+        user.refresh_from_db()
+        self.assertEqual(user.username, "ann2")
+        self.assertEqual(user.profile.position, "Manager")
+        # занятое имя и слишком короткое
+        self.assertEqual(self.client.patch("/api/auth/me/", {"username": "bob"}, format="json").status_code, 400)
+        self.assertEqual(self.client.patch("/api/auth/me/", {"username": "ab"}, format="json").status_code, 400)
+        # своё же имя можно отправить повторно
+        self.assertEqual(self.client.patch("/api/auth/me/", {"username": "ann2"}, format="json").status_code, 200)
+
+    def test_change_password(self):
+        user = User.objects.create_user(username="ann", password="StrongPass1")
+        self.client.force_authenticate(user)
+        url = "/api/auth/change-password/"
+        self.assertEqual(self.client.post(url, {"old_password": "nope", "new_password": "NewStrong22"}, format="json").status_code, 400)
+        self.assertEqual(self.client.post(url, {"old_password": "StrongPass1", "new_password": "short"}, format="json").status_code, 400)
+        self.assertEqual(self.client.post(url, {"old_password": "StrongPass1", "new_password": "StrongPass1"}, format="json").status_code, 400)
+        r = self.client.post(url, {"old_password": "StrongPass1", "new_password": "NewStrong22"}, format="json")
+        self.assertEqual(r.status_code, 200)
+        self.client.force_authenticate(None)
+        self.assertEqual(jwt_login(self.client, "ann", "StrongPass1").status_code, 401)
+        self.assertEqual(jwt_login(self.client, "ann", "NewStrong22").status_code, 200)
+
+
+class RelationsAndSeedTests(APITestCase):
+    """Связи один к одному и многие ко многим, начальные данные."""
+
+    def setUp(self):
+        self.client.force_authenticate(User.objects.create_user(username="tester", password="Secret123"))
+
+    def test_every_table_has_at_least_ten_records(self):
+        from .models import Charge, Reservation
+
+        for model in (Room, Amenity, Guest, Passport, Reservation, Charge, StaffProfile, User):
+            self.assertGreaterEqual(model.objects.count(), 10, model.__name__)
+        self.assertGreaterEqual(Room.amenities.through.objects.count(), 10)
+
+    def test_room_amenities_many_to_many(self):
+        a1, a2 = Amenity.objects.all()[:2]
+        r = self.client.post(
+            "/api/rooms/",
+            {"number": "M1", "floor": 1, "room_type": "double", "capacity": 2, "rate_per_night": "30000.00", "amenity_ids": [a1.pk, a2.pk]},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual({a["id"] for a in r.json()["amenities"]}, {a1.pk, a2.pk})
+        rid = r.json()["id"]
+        r = self.client.patch(f"/api/rooms/{rid}/", {"amenity_ids": [a1.pk]}, format="json")
+        self.assertEqual([a["id"] for a in r.json()["amenities"]], [a1.pk])
+        listed = self.client.get(f"/api/amenities/{a1.pk}/rooms/").json()
+        self.assertIn(rid, [x["id"] for x in listed["results"]])
+        self.assertEqual(self.client.post("/api/rooms/", {"number": "M2", "floor": 1, "rate_per_night": "1.00", "amenity_ids": [999999]}, format="json").status_code, 400)
+
+    def test_guest_passport_one_to_one(self):
+        guest = Guest.objects.create(first_name="Nina", last_name="Kim", email="nina@example.com")
+        r = self.client.post(
+            "/api/passports/",
+            {"guest": guest.pk, "number": "kz0001", "country": "Kazakhstan", "issued_on": "2022-01-01", "expires_on": "2032-01-01"},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(r.json()["number"], "KZ0001")
+        # второй документ тому же гостю нельзя: связь один к одному
+        again = self.client.post("/api/passports/", {"guest": guest.pk, "number": "KZ0002", "country": "Kazakhstan"}, format="json")
+        self.assertEqual(again.status_code, 400)
+        # срок действия раньше выдачи
+        other = Guest.objects.create(first_name="Max", last_name="Lee", email="max@example.com")
+        bad = self.client.post("/api/passports/", {"guest": other.pk, "number": "KZ0003", "country": "KZ", "issued_on": "2030-01-01", "expires_on": "2029-01-01"}, format="json")
+        self.assertEqual(bad.status_code, 400)
+        # документ виден в карточке гостя
+        self.assertEqual(self.client.get(f"/api/guests/{guest.pk}/").json()["passport"]["number"], "KZ0001")
+        self.assertIsNone(self.client.get(f"/api/guests/{other.pk}/").json()["passport"])
+        # удаление гостя убирает и его документ
+        self.client.delete(f"/api/guests/{guest.pk}/")
+        self.assertFalse(Passport.objects.filter(number="KZ0001").exists())
+
+    def test_amenity_crud(self):
+        r = self.client.post("/api/amenities/", {"name": "Sauna", "description": "Private sauna"}, format="json")
+        self.assertEqual(r.status_code, 201)
+        aid = r.json()["id"]
+        self.assertEqual(self.client.post("/api/amenities/", {"name": "Sauna"}, format="json").status_code, 400)
+        self.assertEqual(self.client.put(f"/api/amenities/{aid}/", {"name": "Sauna 2"}, format="json").status_code, 200)
+        self.assertEqual(self.client.patch(f"/api/amenities/{aid}/", {"description": "x"}, format="json").status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/amenities/{aid}/").status_code, 204)
+        self.assertEqual(self.client.get(f"/api/amenities/{aid}/").status_code, 404)
+
+
+class DashboardAndSearchTests(APITestCase):
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+
+        self.user = get_user_model().objects.create_user("dash", password="Passw0rd!2026")
+
+    def test_dashboard_requires_auth_and_returns_counts(self):
+        self.assertEqual(self.client.get("/api/dashboard/").status_code, 401)
+        self.client.force_authenticate(self.user)
+        r = self.client.get("/api/dashboard/")
+        self.assertEqual(r.status_code, 200)
+        for key in ("arrivals", "departures", "in_house", "occupancy_percent"):
+            self.assertIn(key, r.json())
+
+    def test_reservation_search(self):
+        self.client.force_authenticate(self.user)
+        total = self.client.get("/api/reservations/").json()["count"]
+        name = Reservation.objects.select_related("guest").first().guest.last_name
+        found = self.client.get("/api/reservations/", {"search": name}).json()["count"]
+        self.assertTrue(0 < found <= total)
+        self.assertEqual(self.client.get("/api/reservations/", {"search": "zzzzzz"}).json()["count"], 0)
+
+    def test_room_occupancy_field(self):
+        self.client.force_authenticate(self.user)
+        values = {r["occupancy"] for r in self.client.get("/api/rooms/").json()["results"]}
+        self.assertTrue(values <= {"occupied", "arriving", "free"})
+        self.assertIn("occupied", values)  # в стартовых данных есть заселённые гости

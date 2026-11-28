@@ -8,3 +8,5 @@ staticfiles/
 .idea/
 .vscode/
 env/
+node_modules/
+frontend/dist/

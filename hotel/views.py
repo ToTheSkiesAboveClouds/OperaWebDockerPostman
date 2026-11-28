@@ -1,14 +1,24 @@
 from decimal import Decimal
 
 from django.db import connection, transaction
-from django.db.models import ProtectedError
+from django.db.models import ProtectedError, Q
+from django.utils import timezone
+from rest_framework.views import APIView
 from django.http import JsonResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly
 from rest_framework.response import Response
 
-from .models import Charge, Guest, Reservation, Room
-from .serializers import ChargeSerializer, GuestSerializer, ReservationSerializer, RoomSerializer
+from .models import Amenity, Charge, Guest, Passport, Reservation, Room
+from .serializers import (
+    AmenitySerializer,
+    ChargeSerializer,
+    GuestSerializer,
+    PassportSerializer,
+    ReservationSerializer,
+    RoomSerializer,
+)
 
 
 def health(request):
@@ -70,8 +80,10 @@ class GuestViewSet(PaginatedActionMixin, ProtectedDeleteMixin, viewsets.ModelVie
 
 
 class RoomViewSet(PaginatedActionMixin, ProtectedDeleteMixin, viewsets.ModelViewSet):
-    queryset = Room.objects.all()
+    # Публичный каталог номеров: читать может любой, менять только вошедший пользователь
+    queryset = Room.objects.prefetch_related("amenities").all()
     serializer_class = RoomSerializer
+    permission_classes = [IsAuthenticatedOrReadOnly]
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -82,7 +94,8 @@ class RoomViewSet(PaginatedActionMixin, ProtectedDeleteMixin, viewsets.ModelView
             qs = qs.filter(room_type=p["room_type"])
         return qs
 
-    @action(detail=True, methods=["get"])
+    # Брони содержат данные гостей, поэтому тут нужен вход, хотя сам каталог номеров публичный
+    @action(detail=True, methods=["get"], permission_classes=[IsAuthenticated])
     def reservations(self, request, pk=None):
         """Все бронирования номера (фильтр ?status=)."""
         room = self.get_object()
@@ -102,7 +115,12 @@ class ReservationViewSet(PaginatedActionMixin, viewsets.ModelViewSet):
         for field in ("status", "guest", "room"):
             if p.get(field):
                 qs = qs.filter(**{field: p[field]})
-        return qs
+        # Поиск по имени гостя или номеру комнаты: каждое слово должно где-то встретиться
+        for word in (p.get("search") or "").split():
+            qs = qs.filter(
+                Q(guest__first_name__icontains=word) | Q(guest__last_name__icontains=word) | Q(room__number__icontains=word)
+            )
+        return qs.order_by("-check_in", "-id")
 
     def _conflict(self, message):
         return Response({"detail": message}, status=status.HTTP_400_BAD_REQUEST)
@@ -213,3 +231,53 @@ class ChargeViewSet(viewsets.ModelViewSet):
         if p.get("kind"):
             qs = qs.filter(kind=p["kind"])
         return qs
+
+
+class AmenityViewSet(PaginatedActionMixin, viewsets.ModelViewSet):
+    """Удобства номеров. Каталог публичный, изменения только после входа."""
+
+    queryset = Amenity.objects.all()
+    serializer_class = AmenitySerializer
+    permission_classes = [IsAuthenticatedOrReadOnly]
+
+    @action(detail=True, methods=["get"])
+    def rooms(self, request, pk=None):
+        """Номера, в которых есть это удобство."""
+        amenity = self.get_object()
+        return self.paginated(amenity.rooms.prefetch_related("amenities"), RoomSerializer)
+
+
+class PassportViewSet(viewsets.ModelViewSet):
+    """Документы гостей (один к одному с Guest). Персональные данные: только после входа."""
+
+    queryset = Passport.objects.select_related("guest").all()
+    serializer_class = PassportSerializer
+
+
+class DashboardView(APIView):
+    """Сводка на сегодня для главной страницы (нужен токен)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        today = timezone.localdate()
+        active = Reservation.objects.exclude(status=Reservation.CANCELLED)
+        arrivals = active.filter(check_in=today)
+        departures = active.filter(check_out=today)
+        in_house = Reservation.objects.filter(status=Reservation.CHECKED_IN).count()
+        sellable = Room.objects.exclude(status=Room.OUT_OF_ORDER).count()
+        return Response(
+            {
+                "date": today.isoformat(),
+                "arrivals": {
+                    "planned": arrivals.count(),
+                    "done": arrivals.filter(status__in=[Reservation.CHECKED_IN, Reservation.CHECKED_OUT]).count(),
+                },
+                "departures": {
+                    "planned": departures.count(),
+                    "done": departures.filter(status=Reservation.CHECKED_OUT).count(),
+                },
+                "in_house": in_house,
+                "occupancy_percent": round(100 * in_house / sellable) if sellable else 0,
+            }
+        )

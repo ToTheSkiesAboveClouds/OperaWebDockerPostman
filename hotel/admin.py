@@ -1,8 +1,6 @@
 from django.contrib import admin
 
-from .models import Charge, Guest, Reservation, Room
+from .models import Amenity, Charge, Guest, Passport, Reservation, Room, StaffProfile
 
-admin.site.register(Guest)
-admin.site.register(Room)
-admin.site.register(Reservation)
-admin.site.register(Charge)
+for model in (Guest, Passport, Room, Amenity, Reservation, Charge, StaffProfile):
+    admin.site.register(model)
