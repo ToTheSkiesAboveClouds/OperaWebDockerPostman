@@ -429,3 +429,67 @@ class DashboardAndSearchTests(APITestCase):
         values = {r["occupancy"] for r in self.client.get("/api/rooms/").json()["results"]}
         self.assertTrue(values <= {"occupied", "arriving", "free"})
         self.assertIn("occupied", values)  # в стартовых данных есть заселённые гости
+
+
+class AdminBootstrapTests(APITestCase):
+    def test_ensure_admin_creates_superuser_once_and_seed_users_cannot_login(self):
+        import os
+        from unittest import mock
+
+        from django.core.management import call_command
+
+        with mock.patch.dict(os.environ, {"ADMIN_USERNAME": "boss", "ADMIN_PASSWORD": "Adm1n-Passw0rd!"}):
+            call_command("ensure_admin")
+            call_command("ensure_admin")  # повторный запуск ничего не ломает
+        boss = get_user_model().objects.get(username="boss")
+        self.assertTrue(boss.is_superuser and boss.check_password("Adm1n-Passw0rd!"))
+        self.assertEqual(get_user_model().objects.filter(username="boss").count(), 1)
+        self.assertEqual(self.client.post("/api/auth/login/", {"username": "boss", "password": "Adm1n-Passw0rd!"}).status_code, 200)
+        # у стартовых сотрудников пароля нет
+        self.assertFalse(get_user_model().objects.get(username="aigerim").has_usable_password())
+        self.assertEqual(self.client.post("/api/auth/login/", {"username": "aigerim", "password": "Demo12345!"}).status_code, 401)
+
+
+class OrderingPaginationLogoutTests(APITestCase):
+    """Сортировка, размер страницы и выход с занесением refresh в чёрный список."""
+
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+
+        self.user = get_user_model().objects.create_user("sorter", password="Passw0rd!2026")
+        self.client.force_authenticate(self.user)
+
+    def test_reservations_ordering_both_directions(self):
+        asc = [r["check_in"] for r in self.client.get("/api/reservations/", {"ordering": "check_in"}).json()["results"]]
+        desc = [r["check_in"] for r in self.client.get("/api/reservations/", {"ordering": "-check_in"}).json()["results"]]
+        self.assertEqual(asc, sorted(asc))
+        self.assertEqual(desc, sorted(desc, reverse=True))
+
+    def test_unknown_ordering_field_is_400(self):
+        r = self.client.get("/api/reservations/", {"ordering": "password"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("ordering", r.json())
+
+    def test_rooms_ordering_and_search_are_public(self):
+        self.client.force_authenticate(None)
+        rates = [float(x["rate_per_night"]) for x in self.client.get("/api/rooms/", {"ordering": "-rate_per_night"}).json()["results"]]
+        self.assertEqual(rates, sorted(rates, reverse=True))
+        self.assertEqual(self.client.get("/api/rooms/", {"search": "zzzz"}).json()["count"], 0)
+
+    def test_page_size_and_out_of_range_page(self):
+        r = self.client.get("/api/reservations/", {"page_size": 5}).json()
+        self.assertEqual(len(r["results"]), 5)
+        self.assertIsNotNone(r["next"])
+        self.assertEqual(self.client.get("/api/reservations/", {"page": 9999}).status_code, 404)
+
+    def test_logout_blacklists_refresh(self):
+        self.client.force_authenticate(None)
+        tokens = jwt_login(self.client, "sorter", "Passw0rd!2026").json()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+        self.assertEqual(self.client.post("/api/auth/logout/", {"refresh": tokens["refresh"]}, format="json").status_code, 204)
+        self.client.credentials()
+        self.assertEqual(self.client.post("/api/auth/refresh/", {"refresh": tokens["refresh"]}, format="json").status_code, 401)
+        self.assertEqual(self.client.post("/api/auth/logout/", {"refresh": "x"}, format="json").status_code, 401)
+
+    def test_logout_needs_refresh_in_body(self):
+        self.assertEqual(self.client.post("/api/auth/logout/", {}, format="json").status_code, 400)

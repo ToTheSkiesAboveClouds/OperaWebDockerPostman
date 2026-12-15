@@ -209,7 +209,7 @@ export function SelectField({ label, error, help, children, ...props }) {
 
 // ---------- статусы ----------
 export const RES_COLOR = { booked: "var(--blue)", checked_in: "var(--green)", checked_out: "var(--gray)", cancelled: "var(--red)" };
-export const OCC_COLOR = { occupied: "var(--green)", arriving: "var(--amber)", free: "var(--gray)" };
+export const OCC_COLOR = { occupied: "var(--gray)", arriving: "var(--amber)", free: "var(--green)" };
 export const ROOM_COLOR = { clean: "var(--blue)", dirty: "var(--red)", out_of_order: "var(--black)" };
 
 export function Badge({ color, children, solid }) {

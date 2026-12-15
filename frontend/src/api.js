@@ -154,6 +154,7 @@ export const api = {
   // аккаунт
   login: (username, password) => request("/api/auth/login/", { method: "POST", body: { username, password }, auth: false }),
   signup: (payload) => request("/api/auth/signup/", { method: "POST", body: payload, auth: false }),
+  logout: (refresh) => request("/api/auth/logout/", { method: "POST", body: { refresh } }),
   me: () => request("/api/auth/me/"),
   updateMe: (payload) => request("/api/auth/me/", { method: "PATCH", body: payload }),
   changePassword: (old_password, new_password) =>
@@ -167,10 +168,11 @@ export const api = {
   guests: () => fetchAll("/api/guests/"),
   createGuest: (payload) => request("/api/guests/", { method: "POST", body: payload }),
   // Список броней загружается только по запросу: постранично и с серверным поиском
-  searchReservations: ({ search = "", status = "", page = 1 } = {}) => {
-    const q = new URLSearchParams({ page });
+  searchReservations: ({ search = "", status = "", ordering = "", page = 1, pageSize = 10 } = {}) => {
+    const q = new URLSearchParams({ page, page_size: pageSize });
     if (search) q.set("search", search);
     if (status) q.set("status", status);
+    if (ordering) q.set("ordering", ordering);
     return request(`/api/reservations/?${q}`);
   },
   dashboard: () => request("/api/dashboard/"),

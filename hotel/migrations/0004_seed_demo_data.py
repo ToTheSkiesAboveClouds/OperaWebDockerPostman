@@ -2,7 +2,7 @@
 
 Таблицы: Room (12), Amenity (10), Room.amenities (связи), Guest (12), Passport (12),
 Reservation (12), Charge (12), пользователи и StaffProfile (10 сотрудников).
-Пароль всех демо-сотрудников: Demo12345!  (только для проверки, не для боевой системы).
+У сотрудников пароль не задан (войти под ними нельзя): учётные записи создаёт администратор или регистрация.
 """
 from datetime import date
 from decimal import Decimal
@@ -10,7 +10,6 @@ from decimal import Decimal
 from django.contrib.auth.hashers import make_password
 from django.db import migrations
 
-DEMO_PASSWORD = "Demo12345!"
 
 # --- Номера: к 6 уже созданным в 0002 добавляем ещё 6 (номер, этаж, тип, вместимость, цена)
 EXTRA_ROOMS = [
@@ -167,7 +166,7 @@ def seed(apps, schema_editor):
     # После выезда номер грязный
     Room.objects.filter(number__in=["101", "102"]).update(status="dirty")
 
-    password_hash = make_password(DEMO_PASSWORD)
+    password_hash = make_password(None)  # неиспользуемый пароль: войти нельзя
     for username, email, position, phone in STAFF:
         user, _ = User.objects.get_or_create(username=username, defaults={"email": email, "password": password_hash})
         StaffProfile.objects.get_or_create(user=user, defaults={"position": position, "phone": phone})

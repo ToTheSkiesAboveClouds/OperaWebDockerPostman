@@ -21,4 +21,4 @@ USER appuser
 EXPOSE 8000
 
 # Миграции (включая сид номеров) применяются при старте, затем запускается gunicorn
-CMD ["sh", "-c", "python manage.py migrate --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 2"]
+CMD ["sh", "-c", "python manage.py migrate --noinput && python manage.py ensure_admin && gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 2"]

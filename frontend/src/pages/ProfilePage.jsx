@@ -72,8 +72,8 @@ export default function ProfilePage() {
     }
   }
 
-  function doLogout() {
-    logout();
+  async function doLogout() {
+    await logout();
     toast(t("profile.loggedOut"));
     navigate("/", { replace: true });
   }

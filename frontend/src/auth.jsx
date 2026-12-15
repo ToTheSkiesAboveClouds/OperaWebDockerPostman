@@ -50,10 +50,18 @@ export function AuthProvider({ children }) {
     setExpired(false);
   }, []);
 
-  const logout = useCallback(() => {
-    tokens.clear();
-    setUser(null);
-    setExpired(false);
+  const logout = useCallback(async () => {
+    const refresh = tokens.refresh;
+    try {
+      // сервер заносит refresh в чёрный список; если запрос не удался, всё равно выходим локально
+      if (refresh) await api.logout(refresh);
+    } catch {
+      /* токен мог уже истечь: выход всё равно выполняем */
+    } finally {
+      tokens.clear();
+      setUser(null);
+      setExpired(false);
+    }
   }, []);
 
   const updateProfile = useCallback(async (payload) => {

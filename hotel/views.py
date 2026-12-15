@@ -7,6 +7,7 @@ from rest_framework.views import APIView
 from django.http import JsonResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly
 from rest_framework.response import Response
 
@@ -33,6 +34,18 @@ def health(request):
             "reservations": Reservation.objects.count(),
         }
     )
+
+
+def apply_ordering(qs, params, allowed, default=None):
+    """?ordering=-check_in (минус = по убыванию). Разрешены только поля из списка allowed, иначе 400."""
+    raw = (params.get("ordering") or "").strip()
+    if not raw:
+        return qs.order_by(*default) if default else qs
+    fields = [f.strip() for f in raw.split(",") if f.strip()]
+    bad = [f for f in fields if f.lstrip("-") not in allowed]
+    if bad:
+        raise ValidationError({"ordering": f"Unsupported field(s): {', '.join(bad)}. Allowed: {', '.join(sorted(allowed))}."})
+    return qs.order_by(*fields, "id")
 
 
 class ProtectedDeleteMixin:
@@ -64,10 +77,12 @@ class GuestViewSet(PaginatedActionMixin, ProtectedDeleteMixin, viewsets.ModelVie
 
     def get_queryset(self):
         qs = super().get_queryset()
-        last_name = self.request.query_params.get("last_name")
-        if last_name:
-            qs = qs.filter(last_name__icontains=last_name)
-        return qs
+        p = self.request.query_params
+        if p.get("last_name"):
+            qs = qs.filter(last_name__icontains=p["last_name"])
+        for word in (p.get("search") or "").split():
+            qs = qs.filter(Q(first_name__icontains=word) | Q(last_name__icontains=word) | Q(phone__icontains=word))
+        return apply_ordering(qs, p, {"last_name", "first_name", "created_at", "id"})
 
     @action(detail=True, methods=["get"])
     def reservations(self, request, pk=None):
@@ -92,7 +107,9 @@ class RoomViewSet(PaginatedActionMixin, ProtectedDeleteMixin, viewsets.ModelView
             qs = qs.filter(status=p["status"])
         if p.get("room_type"):
             qs = qs.filter(room_type=p["room_type"])
-        return qs
+        if p.get("search"):
+            qs = qs.filter(number__icontains=p["search"].strip())
+        return apply_ordering(qs, p, {"number", "floor", "rate_per_night", "capacity", "id"})
 
     # Брони содержат данные гостей, поэтому тут нужен вход, хотя сам каталог номеров публичный
     @action(detail=True, methods=["get"], permission_classes=[IsAuthenticated])
@@ -120,7 +137,7 @@ class ReservationViewSet(PaginatedActionMixin, viewsets.ModelViewSet):
             qs = qs.filter(
                 Q(guest__first_name__icontains=word) | Q(guest__last_name__icontains=word) | Q(room__number__icontains=word)
             )
-        return qs.order_by("-check_in", "-id")
+        return apply_ordering(qs, p, {"check_in", "check_out", "status", "created_at", "id"}, default=("-check_in", "-id"))
 
     def _conflict(self, message):
         return Response({"detail": message}, status=status.HTTP_400_BAD_REQUEST)

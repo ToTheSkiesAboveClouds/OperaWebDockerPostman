@@ -32,6 +32,7 @@
 | `/api/guests/`, `/api/passports/`, `/api/reservations/`, `/api/charges/` и вложенные | нужен токен | нужен токен |
 | `/api/rooms/{id}/reservations/` | нужен токен | - |
 | `/api/auth/signup/`, `/api/auth/login/`, `/api/auth/refresh/` | - | публично (POST) |
+| `/api/auth/logout/` | - | нужен токен (POST) |
 | `/api/auth/me/`, `/api/auth/change-password/` | нужен токен | нужен токен |
 | `/api/dashboard/` | нужен токен | - |
 
@@ -59,6 +60,10 @@
 
 Тело `{"refresh": "..."}`, ответ `{"access": "..."}`. Просроченный или неверный refresh: `401`.
 
+### `POST /api/auth/logout/` → `204`
+
+Тело: `{"refresh": "<refresh-токен>"}`. Refresh попадает в чёрный список, и по нему больше нельзя получить новый access. Без поля `refresh` ответ `400`, с неверным или просроченным токеном тоже `400`, без access-токена `401`. Уже выданный access действует до конца своего срока (по умолчанию 30 минут), поэтому клиент после выхода удаляет оба токена у себя.
+
 ### `GET /api/auth/me/` → `200`
 
 Текущий пользователь: `{"id", "username", "email", "date_joined", "position", "phone"}`.
@@ -75,7 +80,21 @@
 
 Старый пароль неверный, новый совпадает со старым или слабый: `400` с ключом `old_password` или `new_password`.
 
-Демо-пользователи из стартовых данных (`aigerim`, `daniyar`, `madina`, `nurlan`, `saltanat`, `timur`, `zarina`, `arman`, `dinara`, `yerlan`) имеют пароль `Demo12345!`. Это только для учебной демонстрации.
+Готовых логинов нет: администратор создаётся из `ADMIN_USERNAME` / `ADMIN_PASSWORD` при старте и заводит остальных в `/admin/`, либо пользователь регистрируется сам через `POST /api/auth/signup/`.
+
+## Параметры списков: поиск, фильтры, сортировка, страницы
+
+Работают в списках гостей, номеров и броней (`GET /api/guests/`, `/api/rooms/`, `/api/reservations/`).
+
+| Параметр | Пример | Что делает |
+|---|---|---|
+| `search` | `?search=Ivan 101` | гости: имя, фамилия, телефон; номера: часть номера; брони: имя гостя или номер, каждое слово должно встретиться |
+| фильтры | `?status=booked&room_type=suite` | точное совпадение (набор зависит от ресурса, см. ниже) |
+| `ordering` | `?ordering=-check_in` | сортировка, минус означает по убыванию, поля через запятую. Неизвестное поле даёт `400` |
+| `page` | `?page=2` | номер страницы; страница вне диапазона даёт `404` |
+| `page_size` | `?page_size=10` | размер страницы, по умолчанию 50, максимум 100 |
+
+Допустимые поля `ordering`: брони `check_in`, `check_out`, `status`, `created_at`, `id` (по умолчанию `-check_in`); номера `number`, `floor`, `rate_per_night`, `capacity`, `id`; гости `last_name`, `first_name`, `created_at`, `id`. Ответ списка: `{"count": N, "next": url|null, "previous": url|null, "results": [...]}`. Пустой результат фильтра это `200` с пустым `results`.
 
 ## Обзор эндпоинтов
 
@@ -83,28 +102,28 @@
 |---|---|---|
 | Health | `GET /health/` | бэкенд жив, БД отвечает |
 | Dashboard | `GET /api/dashboard/` | сводка на сегодня (токен) |
-| Auth | `POST /api/auth/signup/`, `login/`, `refresh/` | регистрация, вход, обновление токена |
+| Auth | `POST /api/auth/signup/`, `login/`, `refresh/`, `logout/` | регистрация, вход, обновление токена, выход |
 | | `GET`, `PATCH /api/auth/me/` | текущий пользователь, смена username |
 | | `POST /api/auth/change-password/` | смена пароля |
 | Amenities | `GET /api/amenities/` | список удобств (публично) |
 | | `POST`, `PUT`, `PATCH`, `DELETE /api/amenities/{id}/` | управление удобствами (токен) |
 | | `GET /api/amenities/{id}/rooms/` | номера с этим удобством (публично) |
 | Passports | `GET`, `POST /api/passports/`, `GET`, `PUT`, `PATCH`, `DELETE /api/passports/{id}/` | документ гостя, связь 1-1 с Guest (токен) |
-| Guests | `GET /api/guests/` | список гостей (фильтр `?last_name=`) |
+| Guests | `GET /api/guests/` | список гостей (`?last_name=`, `?search=`, `?ordering=`) |
 | | `POST /api/guests/` | создать гостя |
 | | `GET /api/guests/{id}/` | гость по ID |
 | | `PUT /api/guests/{id}/` | полное обновление |
 | | `PATCH /api/guests/{id}/` | частичное обновление |
 | | `DELETE /api/guests/{id}/` | удалить (409, если есть бронирования) |
 | | `GET /api/guests/{id}/reservations/` | бронирования гостя (фильтр `?status=`) |
-| Rooms | `GET /api/rooms/` | список номеров (фильтры `?status=`, `?room_type=`) |
+| Rooms | `GET /api/rooms/` | список номеров (`?status=`, `?room_type=`, `?search=`, `?ordering=`) |
 | | `POST /api/rooms/` | создать номер |
 | | `GET /api/rooms/{id}/` | номер по ID |
 | | `PUT /api/rooms/{id}/` | полное обновление |
 | | `PATCH /api/rooms/{id}/` | частичное обновление (например, статус уборки) |
 | | `DELETE /api/rooms/{id}/` | удалить (409, если есть бронирования) |
 | | `GET /api/rooms/{id}/reservations/` | бронирования номера (фильтр `?status=`) |
-| Reservations | `GET /api/reservations/` | список (фильтры `?status=`, `?guest=`, `?room=`) |
+| Reservations | `GET /api/reservations/` | список (`?status=`, `?guest=`, `?room=`, `?search=`, `?ordering=`, `?page_size=`) |
 | | `POST /api/reservations/` | создать бронирование |
 | | `GET /api/reservations/{id}/` | бронирование по ID |
 | | `PUT /api/reservations/{id}/` | полное обновление (только статус `booked`) |
